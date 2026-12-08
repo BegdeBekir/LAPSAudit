@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lapsaudit"
+version = "1.0.0"
+description = "Audit LAPS (legacy and Windows LAPS): coverage gaps, computers that stopped rotating, broad groups that can read local administrator passwords, and whether your own account can — without ever printing a password."
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "BegdeBekir"}]
+keywords = ["pentest", "security", "network", "active-directory", "laps", "local-admin", "lateral-movement", "ldap"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Environment :: Console",
+    "Intended Audience :: Information Technology",
+    "Topic :: Security",
+    "Topic :: System :: Networking",
+]
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.urls]
+Homepage = "https://github.com/BegdeBekir/LAPSAudit"
+Issues = "https://github.com/BegdeBekir/LAPSAudit/issues"
+
+[project.scripts]
+lapsaudit = "lapsaudit.cli:main"
+
+[tool.setuptools]
+packages = ["lapsaudit"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

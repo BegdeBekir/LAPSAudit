@@ -4,6 +4,7 @@ current account read them. Password values are never printed or stored."""
 from __future__ import annotations
 
 import functools
+import re
 import struct
 from datetime import datetime, timezone
 
@@ -17,6 +18,21 @@ LEGACY_PWD, LEGACY_EXP = "ms-Mcs-AdmPwd", "ms-Mcs-AdmPwdExpirationTime"
 WIN_PWD, WIN_ENC, WIN_EXP, WIN_DSRM = "msLAPS-Password", "msLAPS-EncryptedPassword", "msLAPS-PasswordExpirationTime", "msLAPS-EncryptedDSRMPassword"
 SECRET_ATTRS = (LEGACY_PWD, WIN_PWD)
 UAC_DISABLED, UAC_SERVER_TRUST, UAC_RODC = 0x2, 0x2000, 0x4000000
+
+
+SID_RE = re.compile(rb"S-1-5-[0-9]+(?:-[0-9]+)*")
+
+
+def decryptor_sids(blob: bytes) -> list:
+    """Authorized decryptor SIDs of a Windows LAPS encrypted password (msLAPS-EncryptedPassword /
+    msLAPS-EncryptedDSRMPassword): the DPAPI-NG protection descriptor ("SID=S-1-5-...") inside the CMS envelope after
+    the 16-byte header. Nothing is decrypted."""
+    out = []
+    for m in SID_RE.findall(blob[16:]) + SID_RE.findall(blob[16:].replace(bytes(1), b"")):
+        sid = m.decode()
+        if sid not in out:
+            out.append(sid)
+    return out
 
 
 class Audit:
@@ -68,6 +84,7 @@ class Audit:
         active = [e for e in comps if (ad.age_days(e.get("lastLogonTimestamp"), self.now) or 0) <= self.args.active_days
                   or not e.get("lastLogonTimestamp")]
         covered, missing, expired, readable = [], [], [], []
+        decryptors: dict = {}
         for e in comps:
             exp = L.filetime(e.get(LEGACY_EXP)) or L.filetime(e.get(WIN_EXP))
             name = e.get("sAMAccountName")
@@ -79,6 +96,10 @@ class Audit:
                 missing.append(name)
             if any(e.raw(a) and e.raw(a)[0] for a in SECRET_ATTRS):
                 readable.append(name)
+            enc = e.raw(WIN_ENC) if WIN_ENC in sch else None
+            if enc and enc[0]:
+                for sid in decryptor_sids(enc[0]):
+                    decryptors.setdefault(sid, []).append(name)
         n = len(comps)
         self.row("computers (enabled, non-DC)", n, "info")
         self.row("with a LAPS password", len(covered), "ok" if n and len(covered) == n else "weak",
@@ -114,7 +135,43 @@ class Audit:
                           "read is one local-admin logon away."),
                       "Grant read access to LAPS passwords only to the groups that administer those computers "
                       "(Set-AdmPwdReadPasswordPermission / Set-LapsADReadPasswordPermission).", {"computers": readable, "admin": admin})
+        self.decryptors(decryptors)
+        if windows:
+            self.dsrm()
         self.readers(sch)
+
+    def decryptors(self, decryptors: dict) -> None:
+        """Who can decrypt the encrypted Windows LAPS passwords this account could read (ADPasswordEncryptionPrincipal)."""
+        broad = []
+        for sid, comps in sorted(decryptors.items(), key=lambda kv: -len(kv[1])):
+            who = self.resolve(sid)
+            wide = SD.is_broad(sid)
+            privileged = SD.is_privileged(sid, self.d.sid)
+            self.row("authorized decryptor: %s" % who, len(comps), "weak" if wide else ("ok" if privileged else "info"),
+                     ", ".join(comps[:5]))
+            if wide:
+                broad.append("%s (%d computers)" % (who, len(comps)))
+        if broad:
+            self.find("laps-broad-decryptor", "Encrypted LAPS passwords can be decrypted by broad groups", "critical",
+                      "Windows LAPS encrypts the password to an authorized decryptor (ADPasswordEncryptionPrincipal). For these "
+                      "computers it is a group every domain user belongs to: %s. Anyone who can read the encrypted attribute "
+                      "decrypts it with their own logon (DPAPI-NG)." % "; ".join(broad),
+                      "Set ADPasswordEncryptionPrincipal to the admin group of those computers (default Domain Admins) and "
+                      "rotate the passwords (Reset-LapsPassword).", {"decryptors": broad})
+
+    def dsrm(self) -> None:
+        """Domain controllers that back up their DSRM password with Windows LAPS (msLAPS-PasswordExpirationTime on the DC)."""
+        try:
+            dcs = self.c.search(self.d.base, "(&(objectCategory=computer)(userAccountControl:1.2.840.113556.1.4.803:=8192))",
+                                ["sAMAccountName", WIN_EXP])
+        except L.LDAPError as e:
+            core.debug("DCs: %s" % e)
+            return
+        backed = [e.get("sAMAccountName") for e in dcs if e.get(WIN_EXP)]
+        self.row("DCs backing up the DSRM password (Windows LAPS)", "%d / %d" % (len(backed), len(dcs)),
+                 "ok" if dcs and len(backed) == len(dcs) else "info",
+                 ", ".join(sorted(set(e.get("sAMAccountName") for e in dcs) - set(backed))[:8]) and
+                 "not: " + ", ".join(sorted(set(e.get("sAMAccountName") for e in dcs) - set(backed))[:8]))
 
     def bound_is_admin(self) -> bool:
         user = L.creds_from_args(self.args).user.lower()

@@ -4,6 +4,10 @@
 
 **Audit LAPS (legacy and Windows LAPS): coverage gaps, computers that stopped rotating, broad groups that can read local administrator passwords, and whether your own account can — without ever printing a password.**
 
+![LAPSAudit — a real run](docs/demo.svg)
+
+<sub>A real run, recorded for this README — where it ran is in the window title and under [Tested against](#tested-against).</sub>
+
 Windows LAPS: for every msLAPS-EncryptedPassword the account can read, the authorized decryptor SID is taken from
 the DPAPI-NG protection descriptor (nothing is decrypted) and listed per group; domain controllers that back up the
 DSRM password are counted.
